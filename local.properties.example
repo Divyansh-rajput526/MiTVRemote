@@ -1,0 +1,4 @@
+## Copy this file to local.properties and fill in your local configuration.
+sdk.dir=/path/to/Android/sdk
+tv.ip=192.168.1.100
+tv.port=6091
