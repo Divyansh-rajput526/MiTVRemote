@@ -50,6 +50,7 @@ internal object MiLinkProtocol {
         action: Int,
         keyCode: Int,
         metaState: Int,
+        repeatCount: Int = 0,
     ): ByteArray {
         val buffer = ByteBuffer.allocate(HEADER_SIZE + TYPE4_PAYLOAD_SIZE)
             .order(ByteOrder.BIG_ENDIAN)
@@ -68,7 +69,7 @@ internal object MiLinkProtocol {
         buffer.put(TAG_ACTION).putInt(action)
         buffer.put(TAG_KEY_CODE).putInt(keyCode)
         buffer.put(TAG_SCAN_CODE).putInt(0)
-        buffer.put(TAG_REPEAT_COUNT).putInt(0)
+        buffer.put(TAG_REPEAT_COUNT).putInt(repeatCount)
         buffer.put(TAG_FLAGS).putInt(0)
         buffer.put(TAG_DOWN_TIME).putLong(0L)
         buffer.put(TAG_EVENT_TIME).putLong(0L)
@@ -77,6 +78,12 @@ internal object MiLinkProtocol {
 
         return buffer.array()
     }
+
+    fun encodeHeartbeatFrame(): ByteArray = byteArrayOf(
+        FRAME_TYPE_HEARTBEAT.toByte(),
+        0,
+        0,
+    )
 
     /**
      * Reads one complete MiLink TCP frame from [input], handling partial TCP reads.

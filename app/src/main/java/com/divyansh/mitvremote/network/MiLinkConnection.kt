@@ -2,6 +2,7 @@ package com.divyansh.mitvremote.network
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -10,9 +11,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.EOFException
@@ -26,6 +29,7 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Represents the lifecycle state of a TCP connection to the Xiaomi TV.
@@ -66,6 +70,8 @@ class MiLinkConnection(
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val stateLock = Any()
     private val commandMutex = Mutex()
+    private val outputLock = Any()
+    private val pendingAcks = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
@@ -74,6 +80,8 @@ class MiLinkConnection(
     private var inputStream: InputStream? = null
     private var outputStream: OutputStream? = null
     private var connectJob: Job? = null
+    private var readerJob: Job? = null
+    private var heartbeatJob: Job? = null
     private var nextEventId: Long = initialEventId()
 
     /**
@@ -115,7 +123,7 @@ class MiLinkConnection(
                 }
 
                 newSocket.connect(InetSocketAddress(trimmedHost, port), CONNECT_TIMEOUT_MS)
-                newSocket.soTimeout = READ_TIMEOUT_MS
+                newSocket.soTimeout = 0
 
                 val inStream = newSocket.getInputStream()
                 val outStream = newSocket.getOutputStream()
@@ -130,6 +138,10 @@ class MiLinkConnection(
                     nextEventId = initialEventId()
                     _state.value = ConnectionState.Connected(trimmedHost, port)
                 }
+
+                val activeConnection = ActiveConnection(newSocket, inStream, outStream)
+                readerJob = scope.launch { readIncomingFrames(activeConnection) }
+                heartbeatJob = scope.launch { writeHeartbeats(activeConnection) }
             } catch (e: Exception) {
                 closeQuietly(newSocket, null, null)
                 synchronized(stateLock) {
@@ -163,7 +175,41 @@ class MiLinkConnection(
         commandMutex.withLock {
             runCatching {
                 val activeConnection = requireActiveConnection()
-                sendKeyPressLocked(activeConnection, keyCode, metaState)
+                sendKeyPressLocked(activeConnection, keyCode, metaState, repeatCount = 0)
+            }
+        }
+    }
+
+    suspend fun sendKeyDown(
+        keyCode: Int,
+        metaState: Int = 0,
+        repeatCount: Int = 0,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        commandMutex.withLock {
+            runCatching {
+                val activeConnection = requireActiveConnection()
+                sendKeyEventLocked(
+                    activeConnection,
+                    keyCode,
+                    metaState,
+                    MiLinkProtocol.ACTION_DOWN,
+                    repeatCount,
+                )
+            }
+        }
+    }
+
+    suspend fun sendKeyUp(keyCode: Int, metaState: Int = 0): Result<Unit> = withContext(ioDispatcher) {
+        commandMutex.withLock {
+            runCatching {
+                val activeConnection = requireActiveConnection()
+                sendKeyEventLocked(
+                    activeConnection,
+                    keyCode,
+                    metaState,
+                    MiLinkProtocol.ACTION_UP,
+                    repeatCount = 0,
+                )
             }
         }
     }
@@ -185,7 +231,7 @@ class MiLinkConnection(
                         skipped.add(ch)
                         continue
                     }
-                    sendKeyPressLocked(activeConnection, spec.keyCode, spec.metaState)
+                    sendKeyPressLocked(activeConnection, spec.keyCode, spec.metaState, repeatCount = 0)
                     sentCount++
                     delay(50)
                 }
@@ -215,8 +261,14 @@ class MiLinkConnection(
             inputStream = null
             outputStream = null
             connectJob = null
+            readerJob?.cancel()
+            heartbeatJob?.cancel()
+            readerJob = null
+            heartbeatJob = null
             _state.value = ConnectionState.Disconnected
         }
+        pendingAcks.values.forEach { it.completeExceptionally(IOException("Connection closed.")) }
+        pendingAcks.clear()
 
         activeJob?.cancel()
         scope.launch {
@@ -243,8 +295,14 @@ class MiLinkConnection(
             outputStream = null
             connectJob?.cancel()
             connectJob = null
+            readerJob?.cancel()
+            heartbeatJob?.cancel()
+            readerJob = null
+            heartbeatJob = null
             _state.value = ConnectionState.Disconnected
         }
+        pendingAcks.values.forEach { it.completeExceptionally(IOException("Connection closed.")) }
+        pendingAcks.clear()
 
         scope.cancel()
         closeQuietly(activeSocket, activeIn, activeOut)
@@ -272,55 +330,122 @@ class MiLinkConnection(
         }
     }
 
-    private fun sendKeyPressLocked(
+    private suspend fun sendKeyPressLocked(
         connection: ActiveConnection,
         keyCode: Int,
         metaState: Int,
+        repeatCount: Int,
     ) {
         try {
-            val downEventId = allocateEventId()
-            val downFrame = MiLinkProtocol.encodeKeyFrame(
-                eventId = downEventId,
-                action = MiLinkProtocol.ACTION_DOWN,
-                keyCode = keyCode,
-                metaState = metaState,
-            )
-            connection.outputStream.write(downFrame)
-            connection.outputStream.flush()
-            awaitAck(connection.inputStream, downEventId)
-
-            val upEventId = allocateEventId()
-            val upFrame = MiLinkProtocol.encodeKeyFrame(
-                eventId = upEventId,
-                action = MiLinkProtocol.ACTION_UP,
-                keyCode = keyCode,
-                metaState = metaState,
-            )
-            connection.outputStream.write(upFrame)
-            connection.outputStream.flush()
-            awaitAck(connection.inputStream, upEventId)
+            sendKeyEventLocked(connection, keyCode, metaState, MiLinkProtocol.ACTION_DOWN, repeatCount)
+            sendKeyEventLocked(connection, keyCode, metaState, MiLinkProtocol.ACTION_UP, 0)
         } catch (e: Exception) {
             handleCommandFailure(connection.socket, e)
             throw e
         }
     }
 
-    private fun awaitAck(inStream: InputStream, expectedEventId: Long) {
+    private suspend fun sendKeyEventLocked(
+        connection: ActiveConnection,
+        keyCode: Int,
+        metaState: Int,
+        action: Int,
+        repeatCount: Int,
+    ) {
+        val eventId = allocateEventId()
+        val ack = CompletableDeferred<Unit>()
+        pendingAcks[eventId] = ack
+        try {
+            val frame = MiLinkProtocol.encodeKeyFrame(
+                eventId = eventId,
+                action = action,
+                keyCode = keyCode,
+                metaState = metaState,
+                repeatCount = repeatCount,
+            )
+            synchronized(outputLock) {
+                connection.outputStream.write(frame)
+                connection.outputStream.flush()
+            }
+            withTimeout(ACK_TIMEOUT_MS) { ack.await() }
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.TimeoutCancellationException) {
+                handleCommandFailure(
+                    connection.socket,
+                    SocketTimeoutException("Timed out waiting for TV acknowledgement."),
+                )
+            } else if (error !is kotlinx.coroutines.CancellationException) {
+                handleCommandFailure(connection.socket, error)
+            }
+            throw error
+        } finally {
+            pendingAcks.remove(eventId, ack)
+        }
+    }
+
+    private suspend fun readIncomingFrames(connection: ActiveConnection) {
         while (true) {
-            val frame = MiLinkProtocol.readFrame(inStream)
-            when (frame.frameType) {
-                MiLinkProtocol.FRAME_TYPE_HEARTBEAT -> continue
-                MiLinkProtocol.FRAME_TYPE_KEY -> {
-                    val response = MiLinkProtocol.parseType4Response(frame.payload) ?: continue
-                    if (response.commandCode == MiLinkProtocol.COMMAND_ACK &&
-                        response.eventId == expectedEventId
-                    ) {
-                        return
+            try {
+                val frame = MiLinkProtocol.readFrame(connection.inputStream)
+                when (frame.frameType) {
+                    MiLinkProtocol.FRAME_TYPE_HEARTBEAT -> Unit
+                    MiLinkProtocol.FRAME_TYPE_KEY -> {
+                        val response = MiLinkProtocol.parseType4Response(frame.payload)
+                        if (response?.commandCode == MiLinkProtocol.COMMAND_ACK) {
+                            pendingAcks.remove(response.eventId)?.complete(Unit)
+                        }
                     }
+                    else -> Unit
                 }
-                else -> continue
+            } catch (error: EOFException) {
+                handleReaderFailure(connection, error)
+                return
+            } catch (error: IOException) {
+                handleReaderFailure(connection, error)
+                return
             }
         }
+    }
+
+    private suspend fun writeHeartbeats(connection: ActiveConnection) {
+        try {
+            while (scope.isActive) {
+                delay(HEARTBEAT_INTERVAL_MS)
+                synchronized(outputLock) {
+                    connection.outputStream.write(MiLinkProtocol.encodeHeartbeatFrame())
+                    connection.outputStream.flush()
+                }
+            }
+        } catch (error: IOException) {
+            handleReaderFailure(connection, error)
+        }
+    }
+
+    private fun handleReaderFailure(connection: ActiveConnection, error: IOException) {
+        val activeSocket: Socket?
+        val activeIn: InputStream?
+        val activeOut: OutputStream?
+        synchronized(stateLock) {
+            if (socket !== connection.socket) return
+            activeSocket = socket
+            activeIn = inputStream
+            activeOut = outputStream
+            socket = null
+            inputStream = null
+            outputStream = null
+            readerJob?.cancel()
+            heartbeatJob?.cancel()
+            readerJob = null
+            heartbeatJob = null
+            _state.value = if (error is EOFException) {
+                ConnectionState.Disconnected
+            } else {
+                ConnectionState.Failed(formatCommandError(error))
+            }
+        }
+        pendingAcks.values.forEach { it.completeExceptionally(error) }
+        pendingAcks.clear()
+        closeQuietly(activeSocket, activeIn, activeOut)
     }
 
     private fun allocateEventId(): Long {
@@ -349,11 +474,17 @@ class MiLinkConnection(
             socket = null
             inputStream = null
             outputStream = null
+            readerJob?.cancel()
+            heartbeatJob?.cancel()
+            readerJob = null
+            heartbeatJob = null
             if (_state.value is ConnectionState.Connected) {
                 _state.value = ConnectionState.Failed(message)
             }
         }
 
+        pendingAcks.values.forEach { it.completeExceptionally(error) }
+        pendingAcks.clear()
         closeQuietly(activeSocket, activeIn, activeOut)
     }
 
@@ -400,7 +531,7 @@ class MiLinkConnection(
 
     private fun formatCommandError(error: Exception): String = when (error) {
         is SocketTimeoutException ->
-            "Timed out waiting for TV acknowledgement (${READ_TIMEOUT_MS / 1000}s). Connection closed."
+            "Timed out waiting for TV acknowledgement (${ACK_TIMEOUT_MS / 1000}s). Connection closed."
         is EOFException ->
             "TV closed the connection."
         is SocketException ->
@@ -412,6 +543,7 @@ class MiLinkConnection(
     companion object {
         const val DEFAULT_PORT = 6091
         const val CONNECT_TIMEOUT_MS = 5_000
-        const val READ_TIMEOUT_MS = 15_000
+        const val ACK_TIMEOUT_MS = 2_000L
+        const val HEARTBEAT_INTERVAL_MS = 5_000L
     }
 }

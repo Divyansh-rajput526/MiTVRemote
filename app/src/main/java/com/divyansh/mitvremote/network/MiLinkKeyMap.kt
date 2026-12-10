@@ -39,6 +39,13 @@ object MiLinkKeyMap {
     private val punctuationMap: Map<Char, KeyEventSpec> = mapOf(
         '.' to KeyEventSpec(56, 0),
         ',' to KeyEventSpec(55, 0),
+        '/' to KeyEventSpec(76, 0),
+        '?' to KeyEventSpec(76, META_SHIFT),
+        '@' to KeyEventSpec(77, 0),
+        '=' to KeyEventSpec(70, 0),
+        '<' to KeyEventSpec(55, META_SHIFT),
+        '>' to KeyEventSpec(56, META_SHIFT),
+        '^' to KeyEventSpec(13, META_SHIFT),
         '-' to KeyEventSpec(69, 0),
         '_' to KeyEventSpec(69, META_SHIFT),
         '\'' to KeyEventSpec(75, 0),

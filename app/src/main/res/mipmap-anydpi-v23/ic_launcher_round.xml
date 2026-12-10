@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Circular background for API 23-25 round icon launchers -->
+    <path android:pathData="M54,6A48,48 0 1,0 54,102A48,48 0 1,0 54,6Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="102"
+                android:startX="54"
+                android:startY="6"
+                android:type="linear">
+                <item
+                    android:color="#1E293B"
+                    android:offset="0.0" />
+                <item
+                    android:color="#0F172A"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="1.15"
+        android:scaleY="1.15">
+        <path
+            android:fillColor="#F8FAFC"
+            android:pathData="M46,23H62A10,10 0 0,1 72,33V75A10,10 0 0,1 62,85H46A10,10 0 0,1 36,75V33A10,10 0 0,1 46,23Z" />
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M54,28.2V32.2"
+            android:strokeColor="#EF4444"
+            android:strokeLineCap="round"
+            android:strokeWidth="2.1" />
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M56.97,30.03A4.2,4.2 0 1,1 51.03,30.03"
+            android:strokeColor="#EF4444"
+            android:strokeLineCap="round"
+            android:strokeWidth="2.1" />
+        <path
+            android:fillColor="#1E293B"
+            android:pathData="M54,40.5A13.5,13.5 0 1,0 54,67.5A13.5,13.5 0 1,0 54,40.5Z" />
+        <path
+            android:fillColor="#F8FAFC"
+            android:pathData="M54,42.5L56.6,46H51.4Z" />
+        <path
+            android:fillColor="#F8FAFC"
+            android:pathData="M54,65.5L56.6,62H51.4Z" />
+        <path
+            android:fillColor="#F8FAFC"
+            android:pathData="M42.5,54L46,51.4V56.6Z" />
+        <path
+            android:fillColor="#F8FAFC"
+            android:pathData="M65.5,54L62,51.4V56.6Z" />
+        <path
+            android:fillColor="#38BDF8"
+            android:pathData="M54,49.8A4.2,4.2 0 1,0 54,58.2A4.2,4.2 0 1,0 54,49.8Z" />
+    </group>
+</vector>
